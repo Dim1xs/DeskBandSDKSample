@@ -44,113 +44,100 @@ STDAPI DllCanUnloadNow()
     return g_cDllRef > 0 ? S_FALSE : S_OK;
 }
 
-HRESULT RegisterServer()
+static HRESULT CreateClassesKey(const WCHAR* pszSubkey, HKEY* phKey)
 {
-    WCHAR szCLSID[MAX_PATH];
+    WCHAR szPath[MAX_PATH];
+    HRESULT hr = StringCchPrintfW(szPath, ARRAYSIZE(szPath),
+        L"Software\\Classes\\%s", pszSubkey);
+    if (FAILED(hr)) return hr;
+
+    return HRESULT_FROM_WIN32(RegCreateKeyExW(HKEY_CURRENT_USER, szPath, 0, NULL,
+        REG_OPTION_NON_VOLATILE, KEY_WRITE,
+        NULL, phKey, NULL));
+}
+
+static HRESULT RegSetSz(HKEY hKey, const WCHAR* pszValue, const WCHAR* pszData)
+{
+    const DWORD cb = static_cast<DWORD>((lstrlenW(pszData) + 1) * sizeof(WCHAR));
+    return HRESULT_FROM_WIN32(RegSetValueExW(hKey, pszValue, 0, REG_SZ,
+        reinterpret_cast<const BYTE*>(pszData), cb));
+}
+
+static HRESULT RegisterServer()
+{
+    WCHAR szCLSID[40];
     StringFromGUID2(CLSID_DeskBandSample, szCLSID, ARRAYSIZE(szCLSID));
 
     WCHAR szSubkey[MAX_PATH];
-    HKEY hKey;
-
     HRESULT hr = StringCchPrintfW(szSubkey, ARRAYSIZE(szSubkey), L"CLSID\\%s", szCLSID);
-    if (SUCCEEDED(hr))
-    {
-        hr = E_FAIL;
-        if (ERROR_SUCCESS == RegCreateKeyExW(HKEY_CLASSES_ROOT,
-                                             szSubkey,
-                                             0,
-                                             NULL,
-                                             REG_OPTION_NON_VOLATILE,
-                                             KEY_WRITE,
-                                             NULL,
-                                             &hKey,
-                                             NULL))
-        {
-            WCHAR const szName[] = L"DeskBand Sample";
-            if (ERROR_SUCCESS == RegSetValueExW(hKey,
-                                                NULL,
-                                                0,
-                                                REG_SZ,
-                                                (LPBYTE) szName,
-                                                sizeof(szName)))
-            {
-                hr = S_OK;
-            }
+    if (FAILED(hr)) return hr;
 
-            RegCloseKey(hKey);
-        }
-    }
+    HKEY hKey = NULL;
+    hr = CreateClassesKey(szSubkey, &hKey);
+    if (FAILED(hr)) return hr;
+    hr = RegSetSz(hKey, NULL, L"DeskBand Sample");
+    RegCloseKey(hKey);
+    if (FAILED(hr)) return hr;
+
+    hr = StringCchPrintfW(szSubkey, ARRAYSIZE(szSubkey),
+        L"CLSID\\%s\\InprocServer32", szCLSID);
+    if (FAILED(hr)) return hr;
+
+    hr = CreateClassesKey(szSubkey, &hKey);
+    if (FAILED(hr)) return hr;
+
+    WCHAR szModule[MAX_PATH];
+    if (!GetModuleFileNameW(g_hInst, szModule, ARRAYSIZE(szModule)))
+        hr = HRESULT_FROM_WIN32(GetLastError());
+    else
+        hr = RegSetSz(hKey, NULL, szModule);
 
     if (SUCCEEDED(hr))
-    {
-        hr = StringCchPrintfW(szSubkey, ARRAYSIZE(szSubkey), L"CLSID\\%s\\InprocServer32", szCLSID);
-        if (SUCCEEDED(hr))
-        {
-            hr = HRESULT_FROM_WIN32(RegCreateKeyExW(HKEY_CLASSES_ROOT, szSubkey,
-                 0, NULL, REG_OPTION_NON_VOLATILE, KEY_WRITE, NULL, &hKey, NULL));
-            if (SUCCEEDED(hr))
-            {
-                WCHAR szModule[MAX_PATH];
-                if (GetModuleFileNameW(g_hInst, szModule, ARRAYSIZE(szModule)))
-                {
-                    DWORD cch = lstrlen(szModule);
-                    hr = HRESULT_FROM_WIN32(RegSetValueExW(hKey, NULL, 0, REG_SZ, (LPBYTE) szModule, cch * sizeof(szModule[0])));
-                }
+        hr = RegSetSz(hKey, L"ThreadingModel", L"Apartment");
 
-                if (SUCCEEDED(hr))
-                {
-                    WCHAR const szModel[] = L"Apartment";
-                    hr = HRESULT_FROM_WIN32(RegSetValueExW(hKey, L"ThreadingModel", 0,  REG_SZ, (LPBYTE) szModel, sizeof(szModel)));
-                }
-
-                RegCloseKey(hKey);
-            }
-        }
-    }
-
+    RegCloseKey(hKey);
     return hr;
 }
 
-HRESULT RegisterComCat()
+static HRESULT RegisterComCat()
 {
-    ICatRegister *pcr;
-    HRESULT hr = CoCreateInstance(CLSID_StdComponentCategoriesMgr, NULL, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&pcr));
-    if (SUCCEEDED(hr))
-    {
-        CATID catid = CATID_DeskBand;
-        hr = pcr->RegisterClassImplCategories(CLSID_DeskBandSample, 1, &catid);
-        pcr->Release();
-    }
+    WCHAR szCLSID[40], szCat[40];
+    StringFromGUID2(CLSID_DeskBandSample, szCLSID, ARRAYSIZE(szCLSID));
+    StringFromGUID2(CATID_DeskBand, szCat, ARRAYSIZE(szCat));
+
+    WCHAR szSubkey[MAX_PATH];
+    HRESULT hr = StringCchPrintfW(szSubkey, ARRAYSIZE(szSubkey),
+        L"CLSID\\%s\\Implemented Categories\\%s", szCLSID, szCat);
+    if (FAILED(hr)) return hr;
+
+    HKEY hKey = NULL;
+    hr = CreateClassesKey(szSubkey, &hKey);
+    if (SUCCEEDED(hr)) RegCloseKey(hKey);
     return hr;
 }
 
 STDAPI DllRegisterServer()
 {
-    // Register the deskband object.
     HRESULT hr = RegisterServer();
     if (SUCCEEDED(hr))
-    {
-        // Register the component category for the deskband object.
         hr = RegisterComCat();
-    }
+    else
+        DllUnregisterServer();
 
-    return SUCCEEDED(hr) ? S_OK : SELFREG_E_CLASS;
+    return hr;
 }
 
 STDAPI DllUnregisterServer()
 {
-    WCHAR szCLSID[MAX_PATH];
+    WCHAR szCLSID[40];
     StringFromGUID2(CLSID_DeskBandSample, szCLSID, ARRAYSIZE(szCLSID));
 
-    WCHAR szSubkey[MAX_PATH];
-    HRESULT hr = StringCchPrintfW(szSubkey, ARRAYSIZE(szSubkey), L"CLSID\\%s", szCLSID);
-    if (SUCCEEDED(hr))
-    {
-        if (ERROR_SUCCESS != RegDeleteTreeW(HKEY_CLASSES_ROOT, szSubkey))
-        {
-            hr = E_FAIL;
-        }
-    }
+    WCHAR szPath[MAX_PATH];
+    HRESULT hr = StringCchPrintfW(szPath, ARRAYSIZE(szPath),
+        L"Software\\Classes\\CLSID\\%s", szCLSID);
+    if (FAILED(hr)) return hr;
 
-    return SUCCEEDED(hr) ? S_OK : SELFREG_E_CLASS;
+    LSTATUS s = RegDeleteTreeW(HKEY_CURRENT_USER, szPath);
+    if (s == ERROR_FILE_NOT_FOUND) s = ERROR_SUCCESS;
+    return HRESULT_FROM_WIN32(s);
 }
